@@ -10,7 +10,6 @@ from transformers import (
   pipeline,
 )
 
-from langchain_core.documents.base import Document
 from langchain.chains.llm import LLMChain
 from langchain.retrievers import EnsembleRetriever
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -30,10 +29,7 @@ from langchain_community.document_loaders import DirectoryLoader
 from langchain_community.document_loaders import Docx2txtLoader
 from langchain_community.document_loaders import UnstructuredExcelLoader
 from langchain_community.document_loaders import UnstructuredPowerPointLoader
-from langchain_community.document_loaders.text import TextLoader
 from langchain_community.document_loaders.csv_loader import CSVLoader
-
-from lxml import etree
 
 # Make documents look a bit better than default
 def formatDocuments(docs):
@@ -80,7 +76,7 @@ class RAGHelper:
                 logger.debug("=" * 80)
         
         llm_model = os.getenv('llm_model')
-        trust_remote_code = os.getenv('trust_remote_code')
+        trust_remote_code = os.getenv('trust_remote_code') == "True"
         self.tokenizer = AutoTokenizer.from_pretrained(llm_model, trust_remote_code=trust_remote_code)
         model = AutoModelForCausalLM.from_pretrained(
             llm_model,
@@ -92,7 +88,7 @@ class RAGHelper:
             model=model,
             tokenizer=self.tokenizer,
             task="text-generation",
-            temperature=float(os.getenv('temperature')),
+            #temperature=float(os.getenv('temperature')),
             repetition_penalty=float(os.getenv('repetition_penalty')),
             return_full_text=True,
             max_new_tokens=int(os.getenv('max_new_tokens')),
@@ -101,7 +97,7 @@ class RAGHelper:
         self.llm = HuggingFacePipeline(pipeline=text_generation_pipeline)
 
         # Set up embedding handling for vector store
-        if os.getenv('force_cpu'):
+        if os.getenv('force_cpu') == "True":
             model_kwargs = {
                 'device': 'cpu'
             }
@@ -137,7 +133,7 @@ class RAGHelper:
         # Also create the rewrite loop LLM chain, if need be
         self.rewrite_ask_chain = None
         self.rewrite_chain = None
-        if os.getenv("use_rewrite_loop"):
+        if os.getenv("use_rewrite_loop") == "True":
             # First the chain to ask the LLM if a rewrite would be required
             rewrite_ask_thread = [{
                 'role': 'system', 'content': os.getenv('rewrite_query_instruction')
@@ -317,7 +313,7 @@ class RAGHelper:
 
     def handle_rewrite(self, user_query):
         # Check if we even need to rewrite or not
-        if os.getenv("use_rewrite_loop"):
+        if os.getenv("use_rewrite_loop") == "True":
             # Ask the LLM if we need to rewrite
             response = self.rewrite_ask_chain.invoke(user_query)
             if response['text'].lower().endswith('yes') or response['text'].lower().endswith('ja'):
@@ -350,8 +346,8 @@ class RAGHelper:
                 fetch_new_documents = False
 
         # Create prompt template based on whether we have history or not
-        thread = []
-        if len(history) == 0:
+        thread = [{"role": x["role"], "content": x["content"].replace("{", "(").replace("}", ")")} for x in history]
+        if len(thread) == 0:
             thread.append({
                 'role': 'system', 'content': os.getenv('rag_instruction')})
             thread.append({
@@ -368,7 +364,7 @@ class RAGHelper:
         else:
             input_variables = ["question"]
 
-        prompt_template = history.replace("{", "(").replace("}", ")") + '\n' + self.tokenizer.apply_chat_template(thread, tokenize=False)
+        prompt_template = self.tokenizer.apply_chat_template(thread, tokenize=False)
 
         # Create prompt from prompt template
         prompt = PromptTemplate(
@@ -396,7 +392,7 @@ class RAGHelper:
 
         # Invoke RAG pipeline
         reply = rag_chain.invoke(user_query)
-        return reply
+        return (thread, reply)
 
     def addDocument(self, filename):
         if filename.lower().endswith() == 'pdf':
@@ -405,7 +401,7 @@ class RAGHelper:
             doc = JSONLoader(
                 file_path = filename,
                 jq_schema = os.getenv("json_schema"),
-                text_content = os.getenv("json_text_content"),
+                text_content = os.getenv("json_text_content") == "True",
             ).load()
         if filename.lower().endswith() == 'docx':
             doc = Docx2txtLoader(filename).load()
@@ -454,7 +450,7 @@ class RAGHelper:
             retrievers=[bm25_retriever, retriever], weights=[0.5, 0.5]
         )
 
-        if os.getenv("rerank"):
+        if os.getenv("rerank") == "True":
             compressor = FlashrankRerank(top_n=int(os.getenv("rerank_k")))
             self.rerank_retriever = ContextualCompressionRetriever(
                 base_compressor=compressor, base_retriever=self.ensemble_retriever
